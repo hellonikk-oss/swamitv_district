@@ -38,3 +38,14 @@ download Svamitva_Registry_District.pdf,Svamitva_Registry_District.pdf,Svamitva_
 modify frontend and app.py
     add a textbox to telegram authetication code for first time and dynamic telegram number to send file
   add nessary chang to these project for deploying on cloud
+  creat a endpoint for @app.py and fronted for below specification using @index.html
+
+  open the MPIGR Svamitva dashboard, navigate to Jabalpur, and download the Barela Excel report.
+Build and save the Patwari- and village-wise Barela progress report.
+
+    Reads the ``Data`` sheet from ``file/barela.xls`` and the ``patwari_data``
+    sheet from ``file/final_barela.xlsx``, inner-merges them on ``LGD Code``,
+    aggregates plot and verification metrics per Patwari and village, appends
+    per-Patwari total rows with ``Completion %``, and writes the ``Data_final``
+    and ``Data_1`` sheets back to ``file/final_barela.xlsx``.
+    using @ 7.excel_download_barela.py and @8.final_report_barela.py
