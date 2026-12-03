@@ -1,15 +1,20 @@
-from playwright.sync_api import sync_playwright
 import os
-import shutil
+import sys
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILE_DIR = os.path.join(BASE_DIR, 'file')
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+FILE_DIR = os.path.join(BASE_DIR, "file")
 os.makedirs(FILE_DIR, exist_ok=True)
+
+from src.utility.playwright_helper import open_playwright_page
+
+
 def download_handle_barela(download):
-    print('download started')
-    barela_file = os.path.join(FILE_DIR, 'barela.xls')
+    print("download started")
+    barela_file = os.path.join(FILE_DIR, "barela.xls")
     download.save_as(barela_file)
-    print('download completed and saved to', barela_file)
+    print("download completed and saved to", barela_file)
     return barela_file
 
 
@@ -25,20 +30,32 @@ def download_barela_excel(headless: bool = False) -> str:
     Returns:
         Path to the saved ``file/barela.xls`` file.
     """
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        try:
-            page = browser.new_page()
-            page.goto('https://services.mpigr.gov.in/svamitva_dashboard/', timeout=30000)
-            print('open')
-            page.wait_for_selector("//a[contains(text(),'जबलपुर')]").click()
-            page.wait_for_selector("//a[contains(text(),'जबलपुर')]").click()
-            download_btn = page.wait_for_selector("//button[contains(text(),'⬇ Download Excel')]")
-            with page.expect_download() as download_info:
-                download_btn.click()
-            return download_handle_barela(download_info.value)
-        finally:
-            browser.close()
+    with open_playwright_page(headless=headless) as page:
+        page.goto(
+            "https://services.mpigr.gov.in/svamitva_dashboard/",
+            timeout=60000,
+            wait_until="domcontentloaded",
+        )
+        print("open")
+
+        url_home = page.url
+        district_link = page.locator("//a[contains(text(),'जबलपुर')]").first
+        district_link.wait_for(state="visible", timeout=45000)
+        district_link.click()
+        page.wait_for_url(lambda url: url != url_home, timeout=45000)
+        page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        url_district = page.url
+        tehsil_link = page.locator("//a[contains(text(),'जबलपुर')]").first
+        tehsil_link.wait_for(state="visible", timeout=45000)
+        tehsil_link.click()
+        page.wait_for_url(lambda url: url != url_district, timeout=45000)
+        page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        download_btn = page.wait_for_selector("button.btn-download-excel", timeout=45000)
+        with page.expect_download(timeout=60000) as download_info:
+            download_btn.click(force=True)
+        return download_handle_barela(download_info.value)
 
 
 if __name__ == "__main__":

@@ -118,7 +118,17 @@ def _execute_download(headless: bool = True) -> dict[str, Any]:
         "download_district_block_excel",
         "1.download_district_block_excel.py",
     )
-    refreshed_time = download_mod.download_svamitva_excel(headless=headless)
+    try:
+        refreshed_time = download_mod.download_svamitva_excel(
+            headless=headless,
+            raise_on_error=True,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to download Svamitva Excel reports from the dashboard: {exc}",
+        ) from exc
+
     if not refreshed_time:
         raise HTTPException(
             status_code=502,
@@ -209,7 +219,7 @@ def _execute_download_tehsils(
         if os.path.exists(path := os.path.join(FILE_DIR, f"{tehsil}.xlsx"))
     }
 
-    tehsil_mod.download_all_tehsils(
+    errors = tehsil_mod.download_all_tehsils(
         target_tehsils,
         output_dir=FILE_DIR,
         headless=headless,
@@ -227,9 +237,13 @@ def _execute_download_tehsils(
             failed.append(tehsil)
 
     if not downloaded:
+        error_summary = "; ".join(f"{k}: {v}" for k, v in (errors or {}).items())
+        detail = "Failed to download any tehsil-wise Svamitva Excel reports."
+        if error_summary:
+            detail = f"{detail} ({error_summary})"
         raise HTTPException(
             status_code=502,
-            detail="Failed to download any tehsil-wise Svamitva Excel reports.",
+            detail=detail,
         )
 
     return {
@@ -296,15 +310,10 @@ def _execute_patwari_pivots(
 
 def _run_with_playwright_page(action: Callable[[Any], Any]) -> Any:
     """Opens a headless Playwright Chromium page, executes ``action(page)``, and closes cleanly."""
-    from playwright.sync_api import sync_playwright
+    from src.utility.playwright_helper import open_playwright_page
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        try:
-            page = browser.new_page()
-            return action(page)
-        finally:
-            browser.close()
+    with open_playwright_page(headless=True) as page:
+        return action(page)
 
 
 def _execute_district_pdf(page: Any, pdf_mod: Any) -> dict[str, Any]:

@@ -1,22 +1,26 @@
-from playwright.sync_api import sync_playwright
 import os
-import sys
 import shutil
+import sys
 
 # Windows terminal me Hindi text sahi se print karne ke liye
-sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILE_DIR = os.path.join(BASE_DIR, 'file')
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+FILE_DIR = os.path.join(BASE_DIR, "file")
+
+from src.utility.playwright_helper import open_playwright_page
 
 TEHSIL_LIST = [
     "कटंगी",
-    "कुंडम",   
+    "कुंडम",
     "जबलपुर",
     "पनागर",
     "पाटन",
     "पोंडा",
-    "मझौली",    
+    "मझौली",
     "शहपुरा",
     "सिहोरा",
 ]
@@ -29,64 +33,40 @@ def download_all_tehsils(tehsil_list, output_dir=FILE_DIR, headless=False):
     ``tehsil_list``, navigates the MPIGR Svamitva dashboard to drill down into
     district ``'जबलपुर'`` and the target tehsil, triggers the Excel export, and
     saves the downloaded workbook as ``<tehsil>.xlsx`` inside ``output_dir``.
-
-    Workflow per Tehsil:
-        1. Ensures ``output_dir`` exists (creating it if necessary).
-        2. Navigates to ``https://services.mpigr.gov.in/svamitva_dashboard/``
-           (30 s timeout) and waits for ``networkidle`` (15 s timeout).
-        3. Clicks the ``'जबलपुर'`` district link (10 s selector timeout) and waits
-           for ``networkidle`` (15 s timeout).
-        4. Clicks the link matching ``tehsil`` (10 s selector timeout) and waits
-           for ``networkidle`` (15 s timeout).
-        5. Triggers ``'⬇ Download Excel'`` inside ``page.expect_download`` (30 s
-           download timeout, 10 s selector timeout).
-        6. Deletes any pre-existing ``<tehsil>.xlsx`` or ``<tehsil>.xls`` in
-           ``output_dir``, saves the download to ``<tehsil>.xlsx``, temporarily
-           copies it to ``<tehsil>.xls``, logs completion, and removes ``<tehsil>.xls``.
-        7. Logs any per-tehsil exception and continues with remaining tehsils;
-           closes the browser once all tehsils finish.
-
-    Args:
-        tehsil_list (list[str]): Sequence of Hindi tehsil names (e.g.,
-            ``TEHSIL_LIST``) matching the dashboard link text and output filenames.
-        output_dir (str, optional): Directory path where downloaded ``<tehsil>.xlsx``
-            files are saved. Defaults to ``FILE_DIR``.
-        headless (bool, optional): If ``True``, runs Chromium in headless mode
-            without a visible browser window. Defaults to ``False``.
-
-    Returns:
-        None
-
-    Side Effects:
-        - Creates ``output_dir`` if it does not already exist.
-        - Removes existing ``<output_dir>/<tehsil>.xlsx`` and
-          ``<output_dir>/<tehsil>.xls`` files before saving the new download.
-        - Writes ``<output_dir>/<tehsil>.xlsx`` for each successfully downloaded tehsil.
-        - Prints progress and error messages to standard output.
     """
     os.makedirs(output_dir, exist_ok=True)
+    errors: dict[str, str] = {}
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        page = browser.new_page()
-
+    with open_playwright_page(headless=headless) as page:
         for tehsil in tehsil_list:
             try:
                 print(f"\n--- Processing Tehsil: {tehsil} ---")
-                page.goto('https://services.mpigr.gov.in/svamitva_dashboard/', timeout=30000)
-                page.wait_for_load_state('networkidle', timeout=15000)
+                page.goto(
+                    "https://services.mpigr.gov.in/svamitva_dashboard/",
+                    timeout=60000,
+                    wait_until="domcontentloaded",
+                )
 
-                # 1. Pehli baar click: District 'जबलपुर' select karna
-                page.wait_for_selector("//a[contains(text(),'जबलपुर')]", timeout=10000).click()
-                page.wait_for_load_state('networkidle', timeout=15000)
+                # 1. Select District 'जबलपुर' and wait for URL transition
+                url_home = page.url
+                jabalpur_link = page.locator("//a[contains(text(),'जबलपुर')]").first
+                jabalpur_link.wait_for(state="visible", timeout=45000)
+                jabalpur_link.click()
+                page.wait_for_url(lambda url: url != url_home, timeout=45000)
+                page.wait_for_load_state("domcontentloaded", timeout=30000)
 
-                # 2. Doosri baar click: Tehsil select karna
-                page.wait_for_selector(f"//a[contains(text(),'{tehsil}')]", timeout=10000).click()
-                page.wait_for_load_state('networkidle', timeout=15000)
+                # 2. Select target Tehsil and wait for URL transition
+                url_district = page.url
+                tehsil_link = page.locator(f"//a[contains(text(),'{tehsil}')]").first
+                tehsil_link.wait_for(state="visible", timeout=45000)
+                tehsil_link.click()
+                page.wait_for_url(lambda url: url != url_district, timeout=45000)
+                page.wait_for_load_state("domcontentloaded", timeout=30000)
 
-                # 3. Excel download karna
-                with page.expect_download(timeout=30000) as download_info:
-                    page.wait_for_selector("//button[contains(text(),'⬇ Download Excel')]", timeout=10000).click()
+                # 3. Download Excel report
+                download_btn = page.wait_for_selector("button.btn-download-excel", timeout=45000)
+                with page.expect_download(timeout=60000) as download_info:
+                    download_btn.click(force=True)
 
                 download = download_info.value
 
@@ -100,12 +80,13 @@ def download_all_tehsils(tehsil_list, output_dir=FILE_DIR, headless=False):
                 download.save_as(xlsx_path)
                 shutil.copyfile(xlsx_path, xls_path)
                 print(f"Download completed: {xlsx_path}")
-                os.remove(xls_path)  # Optional: Remove the .xlsx file if only .xls is needed
+                os.remove(xls_path)
 
             except Exception as e:
+                errors[tehsil] = str(e)
                 print(f"[Error] {tehsil} download nahi ho paya: {e}")
 
-        browser.close()
+    return errors
 
 
 if __name__ == "__main__":

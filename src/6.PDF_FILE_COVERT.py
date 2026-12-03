@@ -1,12 +1,18 @@
 import os
-import shutil
 import re
-import openpyxl
+import shutil
+import sys
 from datetime import datetime
-from playwright.sync_api import sync_playwright
+
+import openpyxl
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-FILE_DIR = os.path.join(os.path.dirname(BASE_DIR), 'file')
+ROOT_DIR = os.path.dirname(BASE_DIR)
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+FILE_DIR = os.path.join(ROOT_DIR, 'file')
+
+from src.utility.playwright_helper import open_playwright_page
 
 TEHSIL_LIST = [
     "कटंगी", "कुंडम", "जबलपुर", "पनागर", "पाटन", "पोंडा", "मझौली", "शहपुरा", "सिहोरा"
@@ -206,7 +212,7 @@ def generate_district_html(excel_path):
       padding: 0;
       background: #ffffff;
       color: #000000;
-      font-family: 'Nirmala UI', Arial, sans-serif;
+      font-family: 'Noto Sans Devanagari', 'Nirmala UI', Arial, sans-serif;
       font-size: 10px;
       height: 100%;
     }}
@@ -528,7 +534,7 @@ def generate_tehsil_html(excel_path):
       padding: 0;
       background: #ffffff;
       color: #000000;
-      font-family: 'Nirmala UI', Arial, sans-serif;
+      font-family: 'Noto Sans Devanagari', 'Nirmala UI', Arial, sans-serif;
       font-size: 9.5px;
       height: 100%;
     }}
@@ -687,7 +693,7 @@ def convert_patwari_pivots_to_pdf(page, tehsil_list=TEHSIL_LIST):
 <head>
   <meta charset="utf-8">
   <style>
-    body {{ font-family: 'Nirmala UI', Arial, sans-serif; margin: 25px; }}
+    body {{ font-family: 'Noto Sans Devanagari', 'Nirmala UI', Arial, sans-serif; margin: 25px; }}
     h2 {{ text-align: center; color: #1a365d; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
     th, td {{ border: 1px solid #cbd5e0; padding: 7px; text-align: center; }}
@@ -709,15 +715,10 @@ def convert_patwari_pivots_to_pdf(page, tehsil_list=TEHSIL_LIST):
 
 
 def main():
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page()
-
+    with open_playwright_page(headless=True) as page:
         convert_district_report_to_pdf(page)
         convert_tehsil_report_to_pdf(page)
         convert_patwari_pivots_to_pdf(page)
-
-        browser.close()
 
 
 if __name__ == '__main__':
