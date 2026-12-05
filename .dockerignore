@@ -1,9 +1,0 @@
-.git
-.venv
-env
-__pycache__
-*.py[cod]
-.env
-my_session.session
-~$*.xlsx
-~$*.xls
