@@ -1,84 +1,92 @@
+import io
 import os
-from datetime import date
-import pandas as pd
+import openpyxl
+
+
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILE_DIR = os.path.join(BASE_DIR, 'file')
 os.makedirs(FILE_DIR, exist_ok=True)
 
+def get_source_file_path():
+    # Prefer swamitv.xlsx, fallback to swamitv.xls
+    candidates = ['barela.xlsx', '.xls']
+    for filename in candidates:
+        path = os.path.join(folder_name, filename)
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError(
+        f"Could not find {' or '.join(candidates)} in '{folder_name}'." )
 
-def organizing_barela_file():
-    """Build and save the Patwari- and village-wise Barela progress report.
+def load_source_rows(source_path):
+    with open(source_path, 'rb') as f:
+        content = f.read()
 
-    Reads the ``Data`` sheet from ``file/barela.xls`` and the ``patwari_data``
-    sheet from ``file/final_barela.xlsx``, inner-merges them on ``LGD Code``,
-    aggregates plot and verification metrics per Patwari and village, appends
-    per-Patwari total rows with ``Completion %``, and writes the ``Data_final``
-    and ``Data_1`` sheets back to ``file/final_barela.xlsx``.
-    """
-    barela_file = os.path.join(FILE_DIR, 'barela.xls')
-    output_file = os.path.join(FILE_DIR, 'final_barela.xlsx')
-
-    df1 = pd.read_excel(barela_file, sheet_name='Data')
-    df2 = pd.read_excel(output_file, sheet_name='patwari_data')
-    df3 = pd.merge(df1, df2, how='inner', on='LGD Code', suffixes=('', '_barela'))
-
-    num_cols = [
-        'Total Plots',
-        'Total Beneficiaries',
-        'Registry Initiated',
-        'Patwari Verification',
-        'Submitted',
-        'Completed',
-    ]
-
-    # 1. Create the pivot table
-    pivot = pd.pivot_table(
-        df3,
-        index=['Patwari Name', 'Village Name'],
-        values=num_cols,
-        aggfunc='sum',
-    ).reset_index()
-
-    # Keep exact column order
-    pivot = pivot[['Patwari Name', 'Village Name'] + num_cols]
-
-    # 2. Add a "<Patwari Name> Total" row after each Patwari
-    rows = []
-    for patwari, group in pivot.groupby('Patwari Name', sort=False):
-        rows.append(group)
-        subtotal_data = {
-            'Patwari Name': f"{patwari} Total",
-            'Village Name': '',
-            **group[num_cols].sum().to_dict(),
-        }
-        rows.append(pd.DataFrame([subtotal_data]))
-
-    final_df = pd.concat(rows, ignore_index=True)
-
-    # 3. Calculate Completion % = Completed / Total Plots
-    final_df['Completion %'] = (
-        (final_df['Completed'] / final_df['Total Plots'])
-        .fillna(0)
-        .map(lambda x: f"{x:.1%}")
-    )
-
-    # 4. Save to Excel with DATE on Row 3 and table headers on Row 4
-    if os.path.exists(output_file):
-        writer = pd.ExcelWriter(output_file, engine='openpyxl', mode='a', if_sheet_exists='replace')
+    # Check if file has OOXML / zip header
+    if content.startswith(b'PK\x03\x04'):
+        src_wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+        src_sheet = src_wb.active
+        return list(src_sheet.iter_rows(values_only=True))
     else:
-        writer = pd.ExcelWriter(output_file, engine='openpyxl', mode='w')
+        # Fallback to pandas for legacy binary .xls or HTML
+        import pandas as pd
+        df = pd.read_excel(source_path)
+        rows = [list(df.columns)]
+        for row in df.itertuples(index=False):
+            rows.append(list(row))
+        return rows
 
-    with writer:
-        final_df.to_excel(writer, index=False, sheet_name='Data_final', startrow=3)
-        df3.to_excel(writer, index=False, sheet_name='Data_1', startrow=1)
-        ws = writer.sheets['Data_final']
-        ws['A3'] = 'DATE'
-        ws['C3'] = date.today().strftime('%d-%m-%Y')
+def copy_excel_data():
+    try:
+        source_path = get_source_file_path()
 
-    print(f"Saved: {output_file}")
-    return output_file
+        # 2. Load target Excel workbook
+        print(f"Loading {file1_path}...")
+        wb1 = openpyxl.load_workbook(file1_path)
+        
+        print(f"Loading source data from {source_path}...")
+        source_rows = load_source_rows(source_path)
+        
+        # 3. Access "Sheet2" in target workbook (or create it if it doesn't exist)
+        target_sheet_name = 'Sheet2'
+        if target_sheet_name in wb1.sheetnames:
+            target_sheet = wb1[target_sheet_name]
+        else:
+            target_sheet = wb1.create_sheet(title=target_sheet_name)
+            
+        print(f"Copying data to {target_sheet_name} starting at A1...")
+        
+        old_max_row = target_sheet.max_row or 0
+        old_max_col = target_sheet.max_column or 0
 
+        # 4. Write data to Sheet2
+        for row_idx, row in enumerate(source_rows, start=1):
+            for col_idx, value in enumerate(row, start=1):
+                target_sheet.cell(row=row_idx, column=col_idx, value=value)
 
+        # 5. Clear excess cells if the new data is smaller than existing sheet
+        new_max_row = len(source_rows)
+        new_max_col = max((len(r) for r in source_rows), default=0)
+
+        if old_max_row > new_max_row:
+            for r in range(new_max_row + 1, old_max_row + 1):
+                for c in range(1, max(old_max_col, new_max_col) + 1):
+                    target_sheet.cell(row=r, column=c, value=None)
+
+        if old_max_col > new_max_col:
+            for r in range(1, new_max_row + 1):
+                for c in range(new_max_col + 1, old_max_col + 1):
+                    target_sheet.cell(row=r, column=c, value=None)
+                
+        # 6. Save the changes made to target file
+        wb1.save(file1_path)
+        print("Data successfully copied and saved to swamitv_report.xlsx!")
+        
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
+    except Exception as e:
+        print(f"An unexpected error occurred: {e}")
+
+# Run the function
 if __name__ == "__main__":
-    organizing_barela_file()
+    copy_excel_data()

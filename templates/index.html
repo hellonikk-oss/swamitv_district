@@ -517,35 +517,7 @@
         </div>
       </section>
 
-      <!-- Card 4: Barela Progress Report -->
-      <section class="card">
-        <h2>
-          Barela Progress Report
-          <span class="step-badge">Steps 7–8</span>
-        </h2>
-        <p class="muted">
-          Open the MPIGR Svamitva dashboard for Jabalpur to download <code>barela.xls</code>, inner-merge with <code>patwari_data</code> on <code>LGD Code</code>, and write <code>Data_final</code> &amp; <code>Data_1</code> to <code>final_barela.xlsx</code>.
-        </p>
-        <div class="controls">
-          <label class="check">
-            <input type="checkbox" id="barelaHeadless" checked />
-            Run browser headless
-          </label>
-        </div>
-        <div class="controls">
-          <button onclick="runAction('/barela/download', { headless: valBool('barelaHeadless') }, 'Download Barela Excel')">
-            1. Download Barela Excel
-          </button>
-          <button onclick="runAction('/barela/report', {}, 'Build Barela Report')">
-            2. Build Barela Report
-          </button>
-          <button class="primary" onclick="runAction('/barela/run-pipeline', { headless: valBool('barelaHeadless') }, 'Run Barela Pipeline')">
-            Run Barela Pipeline
-          </button>
-        </div>
-      </section>
-
-      <!-- Card 5: Telegram Distribution -->
+      <!-- Card 4: Telegram Distribution -->
       <section class="card">
         <h2>
           Send Reports via Telegram
@@ -615,7 +587,7 @@
         </span>
       </h2>
       <p class="muted">
-        Includes <code>Svamitva_Registry_District.pdf</code>, <code>svamitva_registry_tehsilwise.pdf</code>, master Excel workbooks, <code>bottom_patwari.xlsx</code>, <code>final_barela.xlsx</code>, and tehsil-wise Patwari PDFs.
+        Includes <code>Svamitva_Registry_District.pdf</code>, <code>svamitva_registry_tehsilwise.pdf</code>, master Excel workbooks, <code>bottom_patwari.xlsx</code>, and tehsil-wise Patwari PDFs.
       </p>
       <div class="files-grid" id="filesGrid">
         {% for name in available_files %}

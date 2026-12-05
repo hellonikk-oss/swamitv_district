@@ -404,66 +404,12 @@ def _execute_patwari_pdfs(
     }
 
 
-def _execute_barela_download(headless: bool = True) -> dict[str, Any]:
-    """Downloads the Jabalpur Barela Excel report (`barela.xls`) from the MPIGR dashboard."""
-    barela_dl_mod = _load_src_module(
-        "excel_download_barela",
-        "7.excel_download_barela.py",
-    )
-    barela_path = os.path.join(FILE_DIR, "barela.xls")
-    previous_mtime = os.path.getmtime(barela_path) if os.path.exists(barela_path) else None
-
-    saved_path = barela_dl_mod.download_barela_excel(headless=headless) or barela_path
-    if not os.path.exists(saved_path) or (
-        previous_mtime is not None and os.path.getmtime(saved_path) <= previous_mtime
-    ):
-        raise HTTPException(
-            status_code=502,
-            detail="Failed to download Barela Excel report (barela.xls) from the MPIGR dashboard.",
-        )
-
-    return {
-        "status": "success",
-        "message": "Barela Svamitva Excel report downloaded from MPIGR dashboard.",
-        "files": {
-            "barela": saved_path,
-        },
-    }
-
-
-def _execute_barela_report() -> dict[str, Any]:
-    """Builds and saves the Patwari- and village-wise Barela progress report (`Data_final`, `Data_1`)."""
-    _ensure_files_exist(["barela.xls", "final_barela.xlsx"])
-    barela_report_mod = _load_src_module(
-        "final_report_barela",
-        "8.final_report_barela.py",
-    )
-    output_path = barela_report_mod.organizing_barela_file() or os.path.join(
-        FILE_DIR,
-        "final_barela.xlsx",
-    )
-    if not os.path.exists(output_path):
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to generate final_barela.xlsx.",
-        )
-
-    return {
-        "status": "success",
-        "message": "Patwari- and village-wise Barela progress report saved to Data_final and Data_1.",
-        "files": {
-            "final_barela": output_path,
-        },
-    }
-
-
 BASE_REPORT_DOWNLOAD_FILES = [
     "Svamitva_Registry_District.pdf",
     "svamitva_registry_tehsilwise.pdf",
     "Svamitva_Registry_District.xlsx",
     "svamitva_registry_tehsilwise.xlsx",
     "bottom_patwari.xlsx",
-    "final_barela.xlsx",
 ]
 
 TELEGRAM_REPORT_FILES = [
@@ -758,9 +704,6 @@ def api_info() -> dict[str, Any]:
             "pdf_tehsil_report": "POST /pdf/tehsil-report",
             "pdf_patwari_pivots": "POST /pdf/patwari-pivots",
             "pdf_all": "POST /pdf/all",
-            "barela_download": "POST /barela/download",
-            "barela_report": "POST /barela/report",
-            "barela_run_pipeline": "POST /barela/run-pipeline",
             "list_download_files": "GET /files/list",
             "download_all_reports": "GET /files/download",
             "download_report_file": "GET /files/download/{filename}",
@@ -958,43 +901,6 @@ def pdf_all(
         }
 
     return _run_pdf_step(_all)
-
-
-@app.post("/barela/download")
-def barela_download(
-    headless: bool = Query(
-        default=True,
-        description="Run Playwright Chromium in headless mode.",
-    ),
-) -> dict[str, Any]:
-    """Opens the MPIGR Svamitva dashboard, navigates to Jabalpur, and downloads the Barela Excel report."""
-    return _run_safely(lambda: _execute_barela_download(headless=headless))
-
-
-@app.post("/barela/report")
-def barela_report() -> dict[str, Any]:
-    """Builds and saves the Patwari- and village-wise Barela progress report to final_barela.xlsx."""
-    return _run_safely(_execute_barela_report)
-
-
-@app.post("/barela/run-pipeline")
-def barela_run_pipeline(
-    headless: bool = Query(
-        default=True,
-        description="Run Playwright Chromium in headless mode.",
-    ),
-) -> dict[str, Any]:
-    """Downloads the Barela Excel report and builds the Patwari- and village-wise Barela progress report."""
-    def _pipeline() -> dict[str, Any]:
-        step1 = _execute_barela_download(headless=headless)
-        step2 = _execute_barela_report()
-        return {
-            "status": "success",
-            "download_barela": step1,
-            "barela_report": step2,
-        }
-
-    return _run_safely(_pipeline)
 
 
 @app.get("/files/list")
@@ -1315,7 +1221,7 @@ async def send_telegram(
 
 
 if __name__ == "__main__":
-    host = os.getenv("HOST", "127.0.0.1")
+    host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8000"))
     reload_enabled = os.getenv("UVICORN_RELOAD", "false").lower() == "true"
     uvicorn.run("app:app", host=host, port=port, reload=reload_enabled)
