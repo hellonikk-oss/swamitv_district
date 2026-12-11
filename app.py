@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import os
 import re
+import sys
 from typing import Any, Awaitable, Callable
 import zipfile
 
@@ -16,6 +17,7 @@ from pydantic import BaseModel
 from telethon import TelegramClient
 from telethon.errors import (
     FloodWaitError,
+    PasswordHashInvalidError,
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
     SessionPasswordNeededError,
@@ -25,6 +27,9 @@ from telethon.tl.types import InputPhoneContact
 import uvicorn
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 SRC_DIR = os.path.join(BASE_DIR, "src")
@@ -35,7 +40,7 @@ TELEGRAM_SESSION_PATH = os.getenv(
     os.path.join(BASE_DIR, "my_session"),
 )
 
-TELEGRAM_LOCK = asyncio.Lock()
+_telegram_lock: asyncio.Lock | None = None
 _telegram_auth_state: dict[str, Any] = {
     "phone": None,
     "phone_code_hash": None,
@@ -54,6 +59,14 @@ app = FastAPI(
 )
 
 
+def _get_telegram_lock() -> asyncio.Lock:
+    """Returns the shared asyncio lock, creating it lazily inside the active event loop."""
+    global _telegram_lock
+    if _telegram_lock is None:
+        _telegram_lock = asyncio.Lock()
+    return _telegram_lock
+
+
 @lru_cache(maxsize=None)
 def _load_src_module(module_name: str, filename: str) -> Any:
     """Loads a module from ``src/`` by filename (supports digits/spaces in names)."""
@@ -66,7 +79,12 @@ def _load_src_module(module_name: str, filename: str) -> Any:
         raise ImportError(f"Could not create module spec for: {module_path}")
 
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
@@ -529,28 +547,26 @@ async def _complete_telegram_sign_in(
     clean_code = code.strip()
     clean_password = password if password else None
 
-    if _telegram_auth_state.get("needs_password") and clean_password and not clean_code:
-        user = await client.sign_in(password=clean_password)
-        _reset_telegram_auth_state()
-        return user
-
-    phone_code_hash = _telegram_auth_state.get("phone_code_hash")
-    if not phone_code_hash:
-        raise HTTPException(
-            status_code=400,
-            detail="No active Telegram OTP request found. Click 'Send Auth Code' first.",
-        )
-
-    if not clean_code and not (_telegram_auth_state.get("needs_password") and clean_password):
-        raise HTTPException(
-            status_code=400,
-            detail="Please enter the Telegram authentication code.",
-        )
-
     try:
-        if _telegram_auth_state.get("needs_password") and clean_password:
+        if _telegram_auth_state.get("needs_password"):
+            if not clean_password:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Telegram 2-step verification password is required. Enter your 2FA password and verify again.",
+                )
             user = await client.sign_in(password=clean_password)
         else:
+            phone_code_hash = _telegram_auth_state.get("phone_code_hash")
+            if not phone_code_hash:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No active Telegram OTP request found. Click 'Send Auth Code' first.",
+                )
+            if not clean_code:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please enter the Telegram authentication code.",
+                )
             user = await client.sign_in(
                 phone=phone,
                 code=clean_code,
@@ -559,12 +575,23 @@ async def _complete_telegram_sign_in(
     except SessionPasswordNeededError as exc:
         _telegram_auth_state["needs_password"] = True
         if clean_password:
-            user = await client.sign_in(password=clean_password)
+            try:
+                user = await client.sign_in(password=clean_password)
+            except PasswordHashInvalidError as pwd_exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid Telegram 2-step verification password. Please try again.",
+                ) from pwd_exc
         else:
             raise HTTPException(
                 status_code=401,
                 detail="Telegram 2-step verification password is required. Enter your 2FA password and verify again.",
             ) from exc
+    except PasswordHashInvalidError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Telegram 2-step verification password. Please try again.",
+        ) from exc
     except PhoneCodeInvalidError as exc:
         raise HTTPException(
             status_code=400,
@@ -670,19 +697,22 @@ def _load_refresh_time() -> dict[str, Any] | None:
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> HTMLResponse:
     """Renders the Jinja2 web dashboard for running Svamitva report workflows."""
-    patwari_mod = _load_src_module("sort_patwriweise", "5.sort_patwriweise.py")
-    available_files, missing_files = _get_download_file_status()
-    return templates.TemplateResponse(
-        request=request,
-        name="index.html",
-        context={
-            "tehsils": list(patwari_mod.TEHSIL_LIST),
-            "available_files": available_files,
-            "missing_files": missing_files,
-            "refresh_time": _load_refresh_time(),
-            "has_env_tg_phone": bool((os.getenv("PHONE_NUMBER") or "").strip()),
-        },
-    )
+    def _render() -> HTMLResponse:
+        patwari_mod = _load_src_module("sort_patwriweise", "5.sort_patwriweise.py")
+        available_files, missing_files = _get_download_file_status()
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={
+                "tehsils": list(patwari_mod.TEHSIL_LIST),
+                "available_files": available_files,
+                "missing_files": missing_files,
+                "refresh_time": _load_refresh_time(),
+                "has_env_tg_phone": bool((os.getenv("PHONE_NUMBER") or "").strip()),
+            },
+        )
+
+    return _run_safely(_render)
 
 
 @app.get("/api/info")
@@ -969,9 +999,9 @@ def download_report_file(filename: str) -> FileResponse:
 async def _with_telegram_client(
     action: Callable[[TelegramClient, str], Awaitable[Any]],
 ) -> Any:
-    """Acquires ``TELEGRAM_LOCK``, connects Telethon, and executes ``action(client, default_phone)``."""
+    """Acquires the Telegram lock, connects Telethon, and executes ``action(client, default_phone)``."""
     api_id, api_hash, default_phone = _get_telegram_credentials()
-    async with TELEGRAM_LOCK:
+    async with _get_telegram_lock():
         client = _create_telegram_client(api_id, api_hash)
         await client.connect()
         try:
@@ -1110,26 +1140,31 @@ async def telegram_verify_code(
 @app.post("/telegram/logout")
 async def telegram_logout() -> dict[str, Any]:
     """Logs out and clears the saved Telegram session file."""
-    async def _logout(client: TelegramClient, _default_phone: str) -> dict[str, Any]:
-        if await client.is_user_authorized():
-            await client.log_out()
-        _reset_telegram_auth_state()
+    async def _safe_logout() -> dict[str, Any]:
+        api_id, api_hash, _default_phone = _get_telegram_credentials()
+        async with _get_telegram_lock():
+            client = _create_telegram_client(api_id, api_hash)
+            await client.connect()
+            try:
+                if await client.is_user_authorized():
+                    await client.log_out()
+            finally:
+                await client.disconnect()
+
+            _reset_telegram_auth_state()
+            for suffix in ("", ".session", ".session-journal"):
+                candidate = f"{TELEGRAM_SESSION_PATH}{suffix}"
+                if os.path.isfile(candidate):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
+
         return {
             "status": "success",
             "authorized": False,
             "message": "Telegram session logged out and cleared.",
         }
-
-    async def _safe_logout() -> dict[str, Any]:
-        res = await _with_telegram_client(_logout)
-        for suffix in ("", ".session", ".session-journal"):
-            candidate = f"{TELEGRAM_SESSION_PATH}{suffix}"
-            if os.path.exists(candidate):
-                try:
-                    os.remove(candidate)
-                except OSError:
-                    pass
-        return res
 
     return await _run_safely_async(_safe_logout)
 
@@ -1221,7 +1256,21 @@ async def send_telegram(
 
 
 if __name__ == "__main__":
-    host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", "8000"))
-    reload_enabled = os.getenv("UVICORN_RELOAD", "false").lower() == "true"
-    uvicorn.run("app:app", host=host, port=port, reload=reload_enabled)
+    host = (os.getenv("HOST") or "127.0.0.1").strip()
+    port = int((os.getenv("PORT") or "8000").strip())
+    reload_enabled = (os.getenv("UVICORN_RELOAD") or "false").strip().lower() == "true"
+
+    browser_host = "127.0.0.1" if host == "0.0.0.0" else host
+    print(f"Open the dashboard in your browser at: http://{browser_host}:{port}")
+
+    if reload_enabled:
+        module_name = os.path.splitext(os.path.basename(__file__))[0]
+        uvicorn.run(
+            f"{module_name}:app",
+            host=host,
+            port=port,
+            reload=True,
+            app_dir=BASE_DIR,
+        )
+    else:
+        uvicorn.run(app, host=host, port=port)

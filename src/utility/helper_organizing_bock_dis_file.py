@@ -26,8 +26,8 @@ def parse_and_format_timestamp(raw_value):
         dt = datetime.fromtimestamp(raw_value)
         date_str = dt.strftime('%d-%m-%Y')
         hour_str = dt.strftime('%I').lstrip('0')
-        ampm = dt.strftime('%p')
-        return f"Completed on {date_str} at {hour_str}:00 {ampm}"
+        minute_ampm = dt.strftime('%M %p')
+        return f"Completed on {date_str} at {hour_str}:{minute_ampm}"
 
     if isinstance(raw_value, str):
         val = raw_value.strip()

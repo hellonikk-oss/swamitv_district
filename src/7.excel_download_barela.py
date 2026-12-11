@@ -1,16 +1,29 @@
 import os
+import shutil
 import sys
+from playwright.sync_api import sync_playwright
 
-os.makedirs('./cmhelpline', exist_ok=True)
+from pathlib import Path
+# Windows terminal me Hindi text sahi se print karne ke liye
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+
+
+# Get the base directory (two levels up from the current file)
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Define the file directory
+FILE_DIR = BASE_DIR / "file"
 
 def download_handle(download):
     print('download started')
-    for f in ['./cmhelpline/swamitv.xls', './cmhelpline/swamitv.xlsx']:
+    for f in [FILE_DIR / "barela.xls", FILE_DIR / "barela.xlsx"]:
         if os.path.exists(f):
             os.remove(f)
   
-    download.save_as('./cmhelpline/swamitv.xlsx')
-    shutil.copyfile('./cmhelpline/swamitv.xlsx', './cmhelpline/swamitv.xls')
+    download.save_as(FILE_DIR / "barela.xlsx")
+    shutil.copyfile(FILE_DIR / "barela.xlsx", FILE_DIR / "barela.xls")
     print('download completed')
     
 

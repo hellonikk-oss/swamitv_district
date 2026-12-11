@@ -1,10 +1,12 @@
 import openpyxl
 import pandas as pd
 import os
+from pathlib import Path
+# Get the base directory (two levels up from the current file)
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILE_DIR = os.path.join(BASE_DIR, 'file')
-
+# Define the file directory
+FILE_DIR = BASE_DIR / "file"
 def finalreport_block():
     """Copies block-level Svamitva report data into the master tehsil-wise workbook.
 
@@ -134,6 +136,6 @@ def finalreport_district():
     
     print("District data cleared safely, and new data successfully copied!")
 
-if __name__ == "__main__":
-    finalreport_block()
-    finalreport_district()
+# if __name__ == "__main__":
+#     finalreport_block()
+#     finalreport_district()

@@ -1,15 +1,22 @@
 import os
 import shutil
 import sys
-
+from pathlib import Path
 # Windows terminal me Hindi text sahi se print karne ke liye
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
+# if hasattr(sys.stdout, "reconfigure"):
+#     sys.stdout.reconfigure(encoding="utf-8")
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-FILE_DIR = os.path.join(BASE_DIR, "file")
+
+
+# Get the base directory (two levels up from the current file)
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Add the project root so imports from the src package work when run directly.
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+# Define the file directory
+FILE_DIR = BASE_DIR / "file"
 
 from src.utility.playwright_helper import open_playwright_page
 

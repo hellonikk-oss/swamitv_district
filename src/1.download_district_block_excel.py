@@ -1,20 +1,31 @@
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import inspect
 import json
 import os
+from pathlib import Path
 import re
 import sys
-from datetime import datetime, timedelta, timezone
 
 # Ensure UTF-8 output encoding for Windows terminal
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-FILE_DIR = os.path.join(BASE_DIR, "file")
-os.makedirs(FILE_DIR, exist_ok=True)
+# Get the base directory (two levels up from the current file)
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Add the project root to Python's search path so "from src..." imports work
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+# Define the file directory
+FILE_DIR = BASE_DIR / "file"
 
 from src.utility.playwright_helper import open_playwright_page
+
+# Wrap open_playwright_page as a context manager if @contextmanager is missing in playwright_helper.py
+if inspect.isgeneratorfunction(open_playwright_page):
+    open_playwright_page = contextmanager(open_playwright_page)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -153,6 +164,6 @@ def download_svamitva_excel(headless=False, raise_on_error: bool = False):
     return full_text_hour
 
 
-if __name__ == "__main__":
-    refreshed_time = download_svamitva_excel()
-    print("Returned value:", refreshed_time)
+# if __name__ == "__main__":
+#     refreshed_time = download_svamitva_excel()
+#     print("Returned value:", refreshed_time)

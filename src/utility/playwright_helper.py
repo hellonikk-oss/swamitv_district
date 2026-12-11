@@ -1,6 +1,6 @@
 import os
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Generator
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 
@@ -30,7 +30,7 @@ def open_playwright_page(
     headless: bool = True,
     accept_downloads: bool = True,
     ignore_https_errors: bool = True,
-) -> Iterator[Page]:
+) -> Generator[Page, None, None]:
     """Opens a container-safe Playwright Chromium page and guarantees cleanup."""
     with sync_playwright() as p:
         browser = launch_chromium(p, headless=headless)

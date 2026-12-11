@@ -4,17 +4,24 @@ import json
 import re
 from datetime import datetime
 import pandas as pd
+from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 # Automatically locate swamitv root and the 'file' folder (targets swamitv/file)
-curr = os.path.dirname(os.path.abspath(__file__))
-while curr and os.path.basename(curr) != 'swamitv' and os.path.dirname(curr) != curr:
-    curr = os.path.dirname(curr)
-BASE_DIR = curr
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-FILE_DIR = os.path.join(BASE_DIR, 'file')
-os.makedirs(FILE_DIR, exist_ok=True)
+script_path = Path(__file__).resolve()
+BASE_DIR = next(
+    (parent for parent in script_path.parents if parent.name.lower() == 'swamitv'),
+    Path(r'D:\swamitv') if Path(r'D:\swamitv').is_dir() else None,
+)
+if BASE_DIR is None:
+    raise RuntimeError("Could not locate the swamitv project directory.")
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
+# Define the file directory
+FILE_DIR = BASE_DIR / "file"
 from src.utility.helper_organizing_bock_dis_file import check_files_exist, get_column_headers, parse_and_format_timestamp, sort_with_total_at_bottom
 
 
@@ -124,6 +131,6 @@ def organizing_block_file():
     print(f"Saved: {output_file}")
 
 
-if __name__ == '__main__':
-    organizing_block_file()
-    organizing_district_file()
+# if __name__ == '__main__':
+#     organizing_block_file()
+#     organizing_district_file()

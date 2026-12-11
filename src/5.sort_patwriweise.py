@@ -2,14 +2,15 @@ import os
 import sys
 import pandas as pd
 import openpyxl
+from pathlib import Path
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Ensure Hindi tehsil names print cleanly in Windows PowerShell
-sys.stdout.reconfigure(encoding='utf-8')
+# Add the project root so imports from the src package work when run directly.
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
-# Automatically locate the 'file' folder (targets swamitv/file)
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILE_DIR = os.path.join(BASE_DIR, 'file')
-
+# Define the file directory
+FILE_DIR = BASE_DIR / "file"
 TEHSIL_LIST = [
     "कटंगी",
     "कुंडम",
