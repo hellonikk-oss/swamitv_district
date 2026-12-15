@@ -4,14 +4,16 @@ import importlib.util
 from io import BytesIO
 import json
 import os
+from pathlib import Path
 import re
 import sys
+import time
 from typing import Any, Awaitable, Callable
 import zipfile
 
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from telethon import TelegramClient
@@ -26,18 +28,17 @@ from telethon.tl.functions.contacts import ImportContactsRequest
 from telethon.tl.types import InputPhoneContact
 import uvicorn
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
-load_dotenv(os.path.join(BASE_DIR, ".env"))
+load_dotenv(BASE_DIR / ".env")
 
-SRC_DIR = os.path.join(BASE_DIR, "src")
-FILE_DIR = os.path.join(BASE_DIR, "file")
-TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
-TELEGRAM_SESSION_PATH = os.getenv(
-    "TELEGRAM_SESSION_PATH",
-    os.path.join(BASE_DIR, "my_session"),
+SRC_DIR = BASE_DIR / "src"
+FILE_DIR = BASE_DIR / "file"
+TEMPLATES_DIR = BASE_DIR / "templates"
+TELEGRAM_SESSION_PATH = Path(
+    os.getenv("TELEGRAM_SESSION_PATH") or (BASE_DIR / "my_session")
 )
 
 _telegram_lock: asyncio.Lock | None = None
@@ -67,13 +68,17 @@ def _get_telegram_lock() -> asyncio.Lock:
     return _telegram_lock
 
 
-@lru_cache(maxsize=None)
-def _load_src_module(module_name: str, filename: str) -> Any:
-    """Loads a module from ``src/`` by filename (supports digits/spaces in names)."""
-    module_path = os.path.join(SRC_DIR, filename)
-    if not os.path.exists(module_path):
-        raise FileNotFoundError(f"Source script not found: {module_path}")
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
 
+
+@lru_cache(maxsize=None)
+def _load_src_module_cached(module_name: str, filename: str, mtime_ns: int) -> Any:
+    """Loads and caches a module from ``src/`` keyed by file modification time."""
+    module_path = SRC_DIR / filename
     spec = importlib.util.spec_from_file_location(module_name, module_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not create module spec for: {module_path}")
@@ -88,16 +93,24 @@ def _load_src_module(module_name: str, filename: str) -> Any:
     return module
 
 
+def _load_src_module(module_name: str, filename: str) -> Any:
+    """Loads a module from ``src/`` by filename, reloading automatically if modified."""
+    module_path = SRC_DIR / filename
+    if not module_path.exists():
+        raise FileNotFoundError(f"Source script not found: {module_path}")
+    return _load_src_module_cached(module_name, filename, module_path.stat().st_mtime_ns)
+
+
 def _ensure_files_exist(filenames: list[str]) -> dict[str, str]:
     """Validates that all required files exist in ``FILE_DIR`` and returns their paths."""
-    paths = {name: os.path.join(FILE_DIR, name) for name in filenames}
-    missing = [name for name, path in paths.items() if not os.path.exists(path)]
+    path_objs = {name: FILE_DIR / name for name in filenames}
+    missing = [name for name, path in path_objs.items() if not path.exists()]
     if missing:
         raise HTTPException(
             status_code=404,
             detail=f"Missing required file(s) in '{FILE_DIR}': {', '.join(missing)}",
         )
-    return paths
+    return {name: str(path) for name, path in path_objs.items()}
 
 
 def _to_http_exception(exc: Exception) -> HTTPException:
@@ -158,9 +171,9 @@ def _execute_download(headless: bool = True) -> dict[str, Any]:
         "message": "District and block-level Svamitva Excel reports downloaded.",
         "refreshed_time": refreshed_time,
         "files": {
-            "district": os.path.join(FILE_DIR, "district.xls"),
-            "block": os.path.join(FILE_DIR, "block.xls"),
-            "refresh_time": os.path.join(FILE_DIR, "refresh_time.json"),
+            "district": str(FILE_DIR / "district.xls"),
+            "block": str(FILE_DIR / "block.xls"),
+            "refresh_time": str(FILE_DIR / "refresh_time.json"),
         },
     }
 
@@ -215,8 +228,8 @@ def _execute_copy_to_master() -> dict[str, Any]:
         "status": "success",
         "message": "District and block report data copied into master workbooks.",
         "files": {
-            "master_district": os.path.join(FILE_DIR, "Svamitva_Registry_District.xlsx"),
-            "master_block": os.path.join(FILE_DIR, "svamitva_registry_tehsilwise.xlsx"),
+            "master_district": str(FILE_DIR / "Svamitva_Registry_District.xlsx"),
+            "master_block": str(FILE_DIR / "svamitva_registry_tehsilwise.xlsx"),
         },
     }
 
@@ -232,9 +245,9 @@ def _execute_download_tehsils(
     )
     target_tehsils = tehsils or list(tehsil_mod.TEHSIL_LIST)
     previous_mtimes = {
-        tehsil: os.path.getmtime(path)
+        tehsil: path.stat().st_mtime
         for tehsil in target_tehsils
-        if os.path.exists(path := os.path.join(FILE_DIR, f"{tehsil}.xlsx"))
+        if (path := FILE_DIR / f"{tehsil}.xlsx").exists()
     }
 
     errors = tehsil_mod.download_all_tehsils(
@@ -246,11 +259,11 @@ def _execute_download_tehsils(
     downloaded: dict[str, str] = {}
     failed: list[str] = []
     for tehsil in target_tehsils:
-        path = os.path.join(FILE_DIR, f"{tehsil}.xlsx")
-        if os.path.exists(path) and (
-            tehsil not in previous_mtimes or os.path.getmtime(path) > previous_mtimes[tehsil]
+        path = FILE_DIR / f"{tehsil}.xlsx"
+        if path.exists() and (
+            tehsil not in previous_mtimes or path.stat().st_mtime > previous_mtimes[tehsil]
         ):
-            downloaded[tehsil] = path
+            downloaded[tehsil] = str(path)
         else:
             failed.append(tehsil)
 
@@ -286,9 +299,9 @@ def _execute_patwari_pivots(
     target_tehsils = tehsils or list(patwari_mod.TEHSIL_LIST)
 
     existing_tehsil_files = {
-        tehsil: os.path.join(FILE_DIR, f"{tehsil}.xlsx")
+        tehsil: str(path)
         for tehsil in target_tehsils
-        if os.path.exists(os.path.join(FILE_DIR, f"{tehsil}.xlsx"))
+        if (path := FILE_DIR / f"{tehsil}.xlsx").exists()
     }
     if not existing_tehsil_files:
         raise HTTPException(
@@ -314,7 +327,7 @@ def _execute_patwari_pivots(
 
     if update_bottom_patwari:
         patwari_mod.all_bottom_patwari()
-        files["bottom_patwari"] = os.path.join(FILE_DIR, "bottom_patwari.xlsx")
+        files["bottom_patwari"] = str(FILE_DIR / "bottom_patwari.xlsx")
         files.pop("combined_summary", None)
 
     return {
@@ -338,13 +351,13 @@ def _execute_district_pdf(page: Any, pdf_mod: Any) -> dict[str, Any]:
     """Converts District Report sheet into a single-page A4 portrait PDF."""
     _ensure_files_exist(["Svamitva_Registry_District.xlsx"])
     pdf_path = pdf_mod.convert_district_report_to_pdf(page)
-    if not pdf_path or not os.path.exists(pdf_path):
+    if not pdf_path or not Path(pdf_path).exists():
         raise HTTPException(status_code=500, detail="Failed to generate District Report PDF.")
 
-    files = {"district_pdf": pdf_path}
-    alt_pdf = os.path.join(FILE_DIR, "District_Report.pdf")
-    if os.path.exists(alt_pdf):
-        files["alt_district_pdf"] = alt_pdf
+    files = {"district_pdf": str(pdf_path)}
+    alt_pdf = FILE_DIR / "District_Report.pdf"
+    if alt_pdf.exists():
+        files["alt_district_pdf"] = str(alt_pdf)
 
     return {
         "status": "success",
@@ -357,13 +370,13 @@ def _execute_tehsil_pdf(page: Any, pdf_mod: Any) -> dict[str, Any]:
     """Converts tehsil_report sheet into a single-page A4 landscape PDF."""
     _ensure_files_exist(["svamitva_registry_tehsilwise.xlsx"])
     pdf_path = pdf_mod.convert_tehsil_report_to_pdf(page)
-    if not pdf_path or not os.path.exists(pdf_path):
+    if not pdf_path or not Path(pdf_path).exists():
         raise HTTPException(status_code=500, detail="Failed to generate Tehsil Report PDF.")
 
-    files = {"tehsil_pdf": pdf_path}
-    alt_pdf = os.path.join(FILE_DIR, "tehsil_report.pdf")
-    if os.path.exists(alt_pdf):
-        files["alt_tehsil_pdf"] = alt_pdf
+    files = {"tehsil_pdf": str(pdf_path)}
+    alt_pdf = FILE_DIR / "tehsil_report.pdf"
+    if alt_pdf.exists():
+        files["alt_tehsil_pdf"] = str(alt_pdf)
 
     return {
         "status": "success",
@@ -380,8 +393,8 @@ def _execute_patwari_pdfs(
     """Converts Tehsil Patwari Pivot sheets into individual PDF files."""
     target_tehsils = tehsils or list(pdf_mod.TEHSIL_LIST)
     has_source = any(
-        os.path.exists(os.path.join(FILE_DIR, f"{t}.xlsx"))
-        or os.path.exists(os.path.join(FILE_DIR, f"{t}_bottom_patwari.xlsx"))
+        (FILE_DIR / f"{t}.xlsx").exists()
+        or (FILE_DIR / f"{t}_bottom_patwari.xlsx").exists()
         for t in target_tehsils
     )
     if not has_source:
@@ -391,20 +404,20 @@ def _execute_patwari_pdfs(
         )
 
     previous_mtimes = {
-        t: os.path.getmtime(path)
+        t: path.stat().st_mtime
         for t in target_tehsils
-        if os.path.exists(path := os.path.join(FILE_DIR, f"{t}.pdf"))
+        if (path := FILE_DIR / f"{t}.pdf").exists()
     }
     pdf_mod.convert_patwari_pivots_to_pdf(page, tehsil_list=target_tehsils)
 
     generated: dict[str, str] = {}
     skipped: list[str] = []
     for t in target_tehsils:
-        pdf_path = os.path.join(FILE_DIR, f"{t}.pdf")
-        if os.path.exists(pdf_path) and (
-            t not in previous_mtimes or os.path.getmtime(pdf_path) > previous_mtimes[t]
+        pdf_path = FILE_DIR / f"{t}.pdf"
+        if pdf_path.exists() and (
+            t not in previous_mtimes or pdf_path.stat().st_mtime > previous_mtimes[t]
         ):
-            generated[t] = pdf_path
+            generated[t] = str(pdf_path)
         else:
             skipped.append(t)
 
@@ -511,10 +524,9 @@ def _normalize_phone(raw_phone: str) -> str:
 
 def _create_telegram_client(api_id: int, api_hash: str) -> TelegramClient:
     """Creates a Telethon client backed by ``TELEGRAM_SESSION_PATH``."""
-    session_dir = os.path.dirname(os.path.abspath(TELEGRAM_SESSION_PATH))
-    if session_dir:
-        os.makedirs(session_dir, exist_ok=True)
-    return TelegramClient(TELEGRAM_SESSION_PATH, api_id, api_hash)
+    session_dir = TELEGRAM_SESSION_PATH.resolve().parent
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return TelegramClient(str(TELEGRAM_SESSION_PATH), api_id, api_hash)
 
 
 def _reset_telegram_auth_state() -> None:
@@ -677,18 +689,18 @@ def _get_allowed_download_files() -> list[str]:
 def _get_download_file_status() -> tuple[list[str], list[str]]:
     """Splits allowlisted downloadable files into available and missing lists."""
     allowed = _get_allowed_download_files()
-    available = [name for name in allowed if os.path.exists(os.path.join(FILE_DIR, name))]
+    available = [name for name in allowed if (FILE_DIR / name).exists()]
     missing = [name for name in allowed if name not in available]
     return available, missing
 
 
 def _load_refresh_time() -> dict[str, Any] | None:
     """Reads ``refresh_time.json`` from ``FILE_DIR`` if present."""
-    time_file = os.path.join(FILE_DIR, "refresh_time.json")
-    if not os.path.exists(time_file):
+    time_file = FILE_DIR / "refresh_time.json"
+    if not time_file.exists():
         return None
     try:
-        with open(time_file, "r", encoding="utf-8") as f:
+        with time_file.open("r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return None
@@ -709,7 +721,9 @@ def dashboard(request: Request) -> HTMLResponse:
                 "missing_files": missing_files,
                 "refresh_time": _load_refresh_time(),
                 "has_env_tg_phone": bool((os.getenv("PHONE_NUMBER") or "").strip()),
+                "cache_bust": int(time.time()),
             },
+            headers=NO_CACHE_HEADERS,
         )
 
     return _run_safely(_render)
@@ -934,15 +948,18 @@ def pdf_all(
 
 
 @app.get("/files/list")
-def list_download_files() -> dict[str, Any]:
+def list_download_files() -> JSONResponse:
     """Lists available and missing downloadable report Excel and PDF files."""
-    def _list() -> dict[str, Any]:
+    def _list() -> JSONResponse:
         available, missing = _get_download_file_status()
-        return {
-            "status": "success",
-            "available": available,
-            "missing": missing,
-        }
+        return JSONResponse(
+            content={
+                "status": "success",
+                "available": available,
+                "missing": missing,
+            },
+            headers=NO_CACHE_HEADERS,
+        )
 
     return _run_safely(_list)
 
@@ -953,9 +970,9 @@ def download_all_reports() -> StreamingResponse:
     def _build_zip() -> StreamingResponse:
         allowed = _get_allowed_download_files()
         existing = [
-            (name, os.path.join(FILE_DIR, name))
+            (name, path)
             for name in allowed
-            if os.path.exists(os.path.join(FILE_DIR, name))
+            if (path := FILE_DIR / name).exists()
         ]
         if not existing:
             raise HTTPException(
@@ -972,7 +989,10 @@ def download_all_reports() -> StreamingResponse:
         return StreamingResponse(
             buffer,
             media_type="application/zip",
-            headers={"Content-Disposition": 'attachment; filename="svamitva_reports.zip"'},
+            headers={
+                "Content-Disposition": 'attachment; filename="svamitva_reports.zip"',
+                **NO_CACHE_HEADERS,
+            },
         )
 
     return _run_safely(_build_zip)
@@ -988,10 +1008,10 @@ def download_report_file(filename: str) -> FileResponse:
                 status_code=404,
                 detail=f"File '{filename}' is not in the downloadable report allowlist.",
             )
-        file_path = os.path.join(FILE_DIR, filename)
-        if not os.path.exists(file_path):
+        file_path = FILE_DIR / filename
+        if not file_path.exists():
             raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
-        return FileResponse(path=file_path, filename=filename)
+        return FileResponse(path=file_path, filename=filename, headers=NO_CACHE_HEADERS)
 
     return _run_safely(_get_file)
 
@@ -1153,10 +1173,10 @@ async def telegram_logout() -> dict[str, Any]:
 
             _reset_telegram_auth_state()
             for suffix in ("", ".session", ".session-journal"):
-                candidate = f"{TELEGRAM_SESSION_PATH}{suffix}"
-                if os.path.isfile(candidate):
+                candidate = Path(f"{TELEGRAM_SESSION_PATH}{suffix}")
+                if candidate.is_file():
                     try:
-                        os.remove(candidate)
+                        candidate.unlink()
                     except OSError:
                         pass
 
@@ -1264,13 +1284,13 @@ if __name__ == "__main__":
     print(f"Open the dashboard in your browser at: http://{browser_host}:{port}")
 
     if reload_enabled:
-        module_name = os.path.splitext(os.path.basename(__file__))[0]
+        module_name = Path(__file__).stem
         uvicorn.run(
             f"{module_name}:app",
             host=host,
             port=port,
             reload=True,
-            app_dir=BASE_DIR,
+            app_dir=str(BASE_DIR),
         )
     else:
         uvicorn.run(app, host=host, port=port)

@@ -10,18 +10,15 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 # Automatically locate swamitv root and the 'file' folder (targets swamitv/file)
-script_path = Path(__file__).resolve()
-BASE_DIR = next(
-    (parent for parent in script_path.parents if parent.name.lower() == 'swamitv'),
-    Path(r'D:\swamitv') if Path(r'D:\swamitv').is_dir() else None,
-)
-if BASE_DIR is None:
-    raise RuntimeError("Could not locate the swamitv project directory.")
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Add the project root so imports from the src package work when run directly.
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 # Define the file directory
 FILE_DIR = BASE_DIR / "file"
+
 from src.utility.helper_organizing_bock_dis_file import check_files_exist, get_column_headers, parse_and_format_timestamp, sort_with_total_at_bottom
 
 

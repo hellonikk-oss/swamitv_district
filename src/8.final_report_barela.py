@@ -9,6 +9,20 @@ os.makedirs(FILE_DIR, exist_ok=True)
 
 
 def organizing_barela_file():
+    """Organizes and summarizes Barela Svamitva data into the final Excel report.
+
+    Reads the ``Data`` sheet from ``barela.xls`` and ``Sheet1`` from
+    ``final_barela.xlsx`` in ``FILE_DIR``, performs an inner join on ``LGD Code``,
+    aggregates numeric plot and verification metrics by ``Pat_name`` and
+    ``Village Name``, appends per-Patwari subtotal rows sorted by completion
+    percentage, and calculates ``Completion %`` for each row. Writes the
+    resulting summary to the ``Data_final`` sheet (with the current date on row 3
+    and table headers on row 4) and the merged dataset to the ``data_merge``
+    sheet (headers on row 3) in ``final_barela.xlsx``.
+
+    Returns:
+        None
+    """
     barela_file = os.path.join(FILE_DIR, 'barela.xls')
     output_file = os.path.join(FILE_DIR, 'final_barela.xlsx')
 

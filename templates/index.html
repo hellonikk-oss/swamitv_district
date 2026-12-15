@@ -583,7 +583,7 @@
         Downloadable Reports
         <span class="controls">
           <button type="button" onclick="refreshFileList()">Refresh List</button>
-          <a class="btn primary" href="/files/download">Download All (.zip)</a>
+          <a class="btn primary" href="/files/download?v={{ cache_bust }}">Download All (.zip)</a>
         </span>
       </h2>
       <p class="muted">
@@ -593,7 +593,7 @@
         {% for name in available_files %}
           <div class="file-item">
             <span class="file-name" title="{{ name }}">{{ name }}</span>
-            <a class="btn" style="padding: 4px 9px; font-size: 0.78rem;" href="/files/download/{{ name | urlencode }}">Download</a>
+            <a class="btn" style="padding: 4px 9px; font-size: 0.78rem;" href="/files/download/{{ name | urlencode }}?v={{ cache_bust }}">Download</a>
           </div>
         {% endfor %}
         {% for name in missing_files %}
@@ -840,9 +840,10 @@
 
     async function refreshFileList() {
       try {
-        const res = await fetch("/files/list");
+        const res = await fetch("/files/list", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
+        const cacheBust = Date.now();
         const grid = document.getElementById("filesGrid");
         grid.innerHTML = "";
 
@@ -856,7 +857,7 @@
           const link = document.createElement("a");
           link.className = "btn";
           link.style.cssText = "padding: 4px 9px; font-size: 0.78rem;";
-          link.href = `/files/download/${encodeURIComponent(name)}`;
+          link.href = `/files/download/${encodeURIComponent(name)}?v=${cacheBust}`;
           link.textContent = "Download";
           item.append(span, link);
           grid.appendChild(item);

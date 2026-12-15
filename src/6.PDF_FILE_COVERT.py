@@ -76,6 +76,23 @@ def format_number(val, is_pct=False, is_num=False):
     return str(val).strip()
 
 
+def _is_beneficiaries_completed_col(header_text):
+    """Returns True for the extra 'Beneficiaries · Registry Completed' column."""
+    h = str(header_text or '').lower()
+    return 'beneficiaries' in h and 'completed' in h
+
+
+def _strip_extra_district_columns(headers, rows_iter):
+    """Keeps the 14 standard District Report columns, dropping 'Beneficiaries · Registry Completed'."""
+    drop_indices = {i for i, h in enumerate(headers) if _is_beneficiaries_completed_col(h)}
+    clean_headers = [h for i, h in enumerate(headers) if i not in drop_indices][:14]
+    clean_rows = []
+    for row in rows_iter:
+        filtered = [v for i, v in enumerate(row) if i not in drop_indices][:14]
+        clean_rows.append(filtered)
+    return clean_headers, clean_rows
+
+
 def generate_district_html(excel_path):
     wb = openpyxl.load_workbook(excel_path, data_only=True)
     has_data_sheet = 'Data' in wb.sheetnames
@@ -87,31 +104,46 @@ def generate_district_html(excel_path):
             break
     ws_report = wb[sheet_name] if sheet_name in wb.sheetnames else None
 
-    # Check if ws_report has valid evaluated data (not empty due to uncalculated formulas)
+    # Locate header row (Row 3 or Row 4) and check if ws_report has evaluated data
+    report_header_row = None
     has_valid_report_data = False
-    if ws_report and ws_report.max_row >= 5:
-        val_dname = ws_report.cell(5, 2).value
-        if val_dname is not None and str(val_dname).strip() != '':
-            has_valid_report_data = True
+    if ws_report:
+        for r in range(1, min(6, ws_report.max_row + 1)):
+            row_vals = [str(ws_report.cell(r, c).value or '').strip() for c in range(1, ws_report.max_column + 1)]
+            if any(v.lower() == 'district name' for v in row_vals):
+                report_header_row = r
+                break
+        if report_header_row and ws_report.max_row > report_header_row:
+            val_dname = ws_report.cell(report_header_row + 1, 2).value
+            if val_dname is not None and str(val_dname).strip() != '':
+                has_valid_report_data = True
 
     if not has_valid_report_data and has_data_sheet:
         ws_data = wb['Data']
+        data_headers = [str(ws_data.cell(1, c).value or '').strip() for c in range(1, ws_data.max_column + 1)]
+        raw_rows = [
+            [ws_data.cell(r, c).value for c in range(1, ws_data.max_column + 1)]
+            for r in range(2, ws_data.max_row + 1)
+        ]
+        clean_headers, clean_rows = _strip_extra_district_columns(data_headers, raw_rows)
+
+        report_date = extract_date_str(clean_headers[10] if len(clean_headers) > 10 else '')
         raw_headers = [
             'S.No.', 'District Name', 'Tehsils', 'Villages', 'Total Plots',
             'Total\nBeneficiaries', 'Registry\nInitiated', 'Patwari\nVerification',
             'Submitted', 'Registration\nin Process',
-            str(ws_data.cell(1, 11).value or '').strip(),
-            str(ws_data.cell(1, 12).value or '').strip(),
-            'Progress\n', 'Completion\n%'
+            clean_headers[10] if len(clean_headers) > 10 else '',
+            clean_headers[11] if len(clean_headers) > 11 else '',
+            f'Progress\n{report_date}', 'Completion\n%'
         ]
-        report_date = extract_date_str(raw_headers[10])
         title_text = f"स्वामित्व रजिस्ट्री जिलावार रिपोर्ट दिनांक {report_date}"
 
         rows_data = []
         total_data = None
-        for r in range(2, ws_data.max_row + 1):
-            vals = [ws_data.cell(r, c).value for c in range(1, ws_data.max_column + 1)]
+        for vals in clean_rows:
             district_name = str(vals[1] or '').strip()
+            if not district_name:
+                continue
             if district_name.lower() == 'total':
                 total_data = [None, 'Total'] + vals[2:14]
             else:
@@ -119,25 +151,34 @@ def generate_district_html(excel_path):
                 rows_data.append([rank] + vals[1:14])
     else:
         ws = ws_report
-        # Headers in Row 4
-        raw_headers = [str(ws.cell(4, c).value or '').strip() for c in range(1, ws.max_column + 1)]
-        if has_data_sheet and len(raw_headers) > 11 and (not raw_headers[10] or not raw_headers[11]):
+        hdr_row = report_header_row or 4
+        raw_all_headers = [str(ws.cell(hdr_row, c).value or '').strip() for c in range(1, ws.max_column + 1)]
+        if has_data_sheet:
             ws_data = wb['Data']
-            if not raw_headers[10]:
-                raw_headers[10] = str(ws_data.cell(1, 11).value or '').strip()
-            if not raw_headers[11]:
-                raw_headers[11] = str(ws_data.cell(1, 12).value or '').strip()
+            data_headers = [str(ws_data.cell(1, c).value or '').strip() for c in range(1, ws_data.max_column + 1)]
+            for idx in range(min(len(raw_all_headers), len(data_headers))):
+                if not raw_all_headers[idx] and data_headers[idx]:
+                    raw_all_headers[idx] = data_headers[idx]
 
-        # Extract date for title
+        raw_rows = [
+            [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+            for r in range(hdr_row + 1, ws.max_row + 1)
+        ]
+        raw_headers, clean_rows = _strip_extra_district_columns(raw_all_headers, raw_rows)
+
+        # Extract date for title and Progress column header
         report_date = extract_date_str(raw_headers[10] if len(raw_headers) > 10 else '')
+        if len(raw_headers) > 12:
+            raw_headers[12] = f"Progress\n{report_date}"
         title_text = f"स्वामित्व रजिस्ट्री जिलावार रिपोर्ट दिनांक {report_date}"
 
         # Process data rows
         rows_data = []
         total_data = None
-        for r in range(5, ws.max_row + 1):
-            vals = [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+        for vals in clean_rows:
             district_name = str(vals[1] or '').strip()
+            if not district_name and vals[0] is None:
+                continue
             is_total = district_name.lower() == 'total' or (vals[0] is None and 'total' in district_name.lower())
             if is_total:
                 total_data = vals
@@ -159,15 +200,20 @@ def generate_district_html(excel_path):
         tds = []
         for c_idx, val in enumerate(vals):
             is_pct = (c_idx == 13)
-            is_num = (c_idx in range(2, 13))
+            # Villages (col 3) displayed without commas in reference image; counts >= 1000 formatted with commas elsewhere
+            is_num = (c_idx in range(2, 13) and c_idx != 3)
             disp = format_number(val, is_pct=is_pct, is_num=is_num)
 
             cell_styles = []
             if is_jabalpur:
                 cell_styles.append('background-color: #ffff00; font-weight: bold;')
+                if is_pct:
+                    cell_styles.append('color: #008000;')
             else:
-                if c_idx in [10, 11]:  # Col 11 & 12 (Completed current & old)
-                    cell_styles.append('background-color: #fbd4b3;')
+                if c_idx == 0:
+                    cell_styles.append('font-weight: bold;')
+                if c_idx in (10, 11, 12):  # Completed current, Completed old, Progress
+                    cell_styles.append('background-color: #fbd4b3; font-weight: bold;')
                 if is_pct:
                     cell_styles.append('color: #008000; font-weight: bold;')
 
@@ -183,7 +229,7 @@ def generate_district_html(excel_path):
         tds = []
         for c_idx, val in enumerate(total_data):
             is_pct = (c_idx == 13)
-            is_num = (c_idx in range(2, 13))
+            is_num = (c_idx in range(2, 13) and c_idx != 3)
             disp = format_number(val, is_pct=is_pct, is_num=is_num)
             if c_idx == 0 and not disp:
                 disp = ''
@@ -213,7 +259,7 @@ def generate_district_html(excel_path):
       background: #ffffff;
       color: #000000;
       font-family: 'Noto Sans Devanagari', 'Nirmala UI', Arial, sans-serif;
-      font-size: 10px;
+      font-size: 9.8px;
       height: 100%;
     }}
     .container {{
@@ -227,7 +273,7 @@ def generate_district_html(excel_path):
       text-align: center;
       font-weight: bold;
       font-size: 16px;
-      padding: 4px;
+      padding: 5px 4px;
       border-bottom: 1.5px solid #000000;
       letter-spacing: 0.2px;
       background: #ffffff;
@@ -250,31 +296,31 @@ def generate_district_html(excel_path):
       text-overflow: ellipsis;
     }}
     th {{
-      background-color: #b8cce4;
+      background-color: #c5d9f1;
       font-weight: bold;
       font-size: 8.2px;
-      line-height: 1.1;
+      line-height: 1.15;
       white-space: normal;
-      padding: 2.5px 1px;
+      padding: 3px 1px;
     }}
-    /* Column widths */
+    /* Column widths (14 columns) */
     th:nth-child(1), td:nth-child(1) {{ width: 3.5%; }}  /* S.No. */
-    th:nth-child(2), td:nth-child(2) {{ width: 13.5%; }} /* District Name */
-    th:nth-child(3), td:nth-child(3) {{ width: 4.5%; }}  /* Tehsils */
-    th:nth-child(4), td:nth-child(4) {{ width: 6.0%; }}  /* Villages */
-    th:nth-child(5), td:nth-child(5) {{ width: 8.5%; }}  /* Total Plots */
-    th:nth-child(6), td:nth-child(6) {{ width: 8.8%; }}  /* Total Beneficiaries */
-    th:nth-child(7), td:nth-child(7) {{ width: 6.2%; }}  /* Registry Initiated */
-    th:nth-child(8), td:nth-child(8) {{ width: 6.5%; }}  /* Patwari Verification */
-    th:nth-child(9), td:nth-child(9) {{ width: 6.3%; }}  /* Submitted */
-    th:nth-child(10), td:nth-child(10) {{ width: 6.7%; }}/* Registration in Process */
-    th:nth-child(11), td:nth-child(11) {{ width: 8.5%; }}/* Completed current */
-    th:nth-child(12), td:nth-child(12) {{ width: 8.5%; }}/* Completed old */
-    th:nth-child(13), td:nth-child(13) {{ width: 5.5%; }}/* Progress */
-    th:nth-child(14), td:nth-child(14) {{ width: 7.0%; }}/* Completion % */
+    th:nth-child(2), td:nth-child(2) {{ width: 12.5%; }} /* District Name */
+    th:nth-child(3), td:nth-child(3) {{ width: 4.8%; }}  /* Tehsils */
+    th:nth-child(4), td:nth-child(4) {{ width: 5.8%; }}  /* Villages */
+    th:nth-child(5), td:nth-child(5) {{ width: 8.0%; }}  /* Total Plots */
+    th:nth-child(6), td:nth-child(6) {{ width: 8.6%; }}  /* Total Beneficiaries */
+    th:nth-child(7), td:nth-child(7) {{ width: 6.0%; }}  /* Registry Initiated */
+    th:nth-child(8), td:nth-child(8) {{ width: 6.8%; }}  /* Patwari Verification */
+    th:nth-child(9), td:nth-child(9) {{ width: 5.8%; }}  /* Submitted */
+    th:nth-child(10), td:nth-child(10) {{ width: 6.8%; }}/* Registration in Process */
+    th:nth-child(11), td:nth-child(11) {{ width: 8.2%; }}/* Completed current */
+    th:nth-child(12), td:nth-child(12) {{ width: 8.2%; }}/* Completed old */
+    th:nth-child(13), td:nth-child(13) {{ width: 7.5%; }}/* Progress */
+    th:nth-child(14), td:nth-child(14) {{ width: 7.5%; }}/* Completion % */
 
     .total-row td {{
-      background-color: #b8cce4 !important;
+      background-color: #c5d9f1 !important;
       font-weight: bold;
       border-top: 1.5px solid #000000;
     }}
@@ -328,16 +374,22 @@ def generate_tehsil_html(excel_path):
                         'type': ws_detail.cell(r, 5).value or ''
                     }
 
+        data_headers = [str(ws_data.cell(1, c).value or '').strip() for c in range(1, ws_data.max_column + 1)]
+        drop_data_idx = {i for i, h in enumerate(data_headers) if _is_beneficiaries_completed_col(h)}
+        clean_data_headers = [h for i, h in enumerate(data_headers) if i not in drop_data_idx]
+
+        comp_cur_hdr = clean_data_headers[9] if len(clean_data_headers) > 9 else ''
+        comp_old_hdr = clean_data_headers[10] if len(clean_data_headers) > 10 else ''
+        report_date = extract_date_str(comp_cur_hdr)
         display_headers = [
             'S.No.', 'ADM', 'Sub division', 'Tehsil Name', 'Tehsildar Name',
             'Villages', 'Total Plots', 'Total Beneficiaries',
             'Registry Initiated', 'Patwari Verification', 'Submitted',
             'Registration in Process',
-            str(ws_data.cell(1, 10).value or '').strip(),
-            str(ws_data.cell(1, 11).value or '').strip(),
-            'Progress', 'Completion %'
+            comp_cur_hdr,
+            comp_old_hdr,
+            f'Progress\n{report_date}', 'Completion %'
         ]
-        report_date = extract_date_str(display_headers[12])
         title_text = f"स्वामित्व रजिस्ट्री तहसीलवार दैनिक प्रगति रिपोर्ट दिनांक {report_date}"
 
         urban_rows = []
@@ -345,18 +397,21 @@ def generate_tehsil_html(excel_path):
         total_row = None
 
         for r in range(2, ws_data.max_row + 1):
-            vals = [ws_data.cell(r, c).value for c in range(1, ws_data.max_column + 1)]
+            raw_vals = [ws_data.cell(r, c).value for c in range(1, ws_data.max_column + 1)]
+            vals = [v for i, v in enumerate(raw_vals) if i not in drop_data_idx]
             t_name = str(vals[1] or '').strip()
+            if not t_name:
+                continue
             if t_name.lower() == 'total':
                 total_row = [
-                    'Total', '', 'Total', '', '',
+                    '', '', '', '', '',
                     vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8],
                     vals[9], vals[10], vals[11], vals[12]
                 ]
                 continue
 
             det = detail_map.get(t_name, {})
-            row_type = str(vals[13] or det.get('type', '')).strip().lower()
+            row_type = str((vals[13] if len(vals) > 13 else '') or det.get('type', '')).strip().lower()
 
             row_data = [
                 None,
@@ -378,11 +433,18 @@ def generate_tehsil_html(excel_path):
             r[0] = str(idx)
     else:
         ws = ws_report
-        # Headers in Row 3
+        # Headers in Row 3; trim any trailing columns past 'Completion %' and drop 'Beneficiaries · Registry Completed'
         raw_headers = [str(ws.cell(3, c).value or '').strip() for c in range(1, ws.max_column + 1)]
+        pct_idx = next(
+            (i for i, h in enumerate(raw_headers) if 'completion' in h.lower() and '%' in h),
+            min(len(raw_headers) - 1, 16),
+        )
+        valid_col_indices = [
+            i for i in range(pct_idx + 1)
+            if not _is_beneficiaries_completed_col(raw_headers[i])
+        ][:16]
 
-        # Col 1: S.No., Col 2: ADM, Col 3: Sub division, Col 4: Tehsil Name, Col 5: Tehsildar Name
-        display_headers = list(raw_headers)
+        display_headers = [raw_headers[i] for i in valid_col_indices]
         if len(display_headers) >= 5:
             display_headers[2] = 'Sub division'
             display_headers[3] = 'Tehsil Name'
@@ -390,13 +452,17 @@ def generate_tehsil_html(excel_path):
 
         if has_data_sheet and len(display_headers) > 13 and (not display_headers[12] or not display_headers[13]):
             ws_data = wb['Data']
-            if not display_headers[12]:
-                display_headers[12] = str(ws_data.cell(1, 10).value or '').strip()
-            if not display_headers[13]:
-                display_headers[13] = str(ws_data.cell(1, 11).value or '').strip()
+            data_headers = [str(ws_data.cell(1, c).value or '').strip() for c in range(1, ws_data.max_column + 1)]
+            clean_data_headers = [h for h in data_headers if not _is_beneficiaries_completed_col(h)]
+            if not display_headers[12] and len(clean_data_headers) > 9:
+                display_headers[12] = clean_data_headers[9]
+            if not display_headers[13] and len(clean_data_headers) > 10:
+                display_headers[13] = clean_data_headers[10]
 
-        # Extract date for title
+        # Extract date for title and Progress column header
         report_date = extract_date_str(display_headers[12] if len(display_headers) > 12 else '')
+        if len(display_headers) > 14:
+            display_headers[14] = f"Progress\n{report_date}"
         title_text = f"स्वामित्व रजिस्ट्री तहसीलवार दैनिक प्रगति रिपोर्ट दिनांक {report_date}"
 
         # Parse rows into Urban and Rural
@@ -406,7 +472,7 @@ def generate_tehsil_html(excel_path):
         current_section = None
 
         for r in range(4, ws.max_row + 1):
-            vals = [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+            vals = [ws.cell(r, i + 1).value for i in valid_col_indices]
             first_val = str(vals[0] or '').strip()
             third_val = str(vals[2] or '').strip()
 
@@ -418,6 +484,9 @@ def generate_tehsil_html(excel_path):
                 continue
             elif first_val.lower() == 'total' or third_val.lower() == 'total':
                 total_row = vals
+                continue
+
+            if not any(v is not None and str(v).strip() != '' for v in vals):
                 continue
 
             # Swap Col 4 (Tehsildar Name) and Col 5 (Tehsil Name) to match image
@@ -446,9 +515,14 @@ def generate_tehsil_html(excel_path):
                     pass
         if not nums:
             return 0, 0, 0
-        min_v = min(nums)
-        max_v = max(nums)
-        mid_v = sum(nums) / len(nums)
+        sorted_nums = sorted(nums)
+        n = len(sorted_nums)
+        min_v = sorted_nums[0]
+        max_v = sorted_nums[-1]
+        pos = 0.5 * (n - 1)
+        lo = int(pos)
+        hi = min(lo + 1, n - 1)
+        mid_v = sorted_nums[lo] + (pos - lo) * (sorted_nums[hi] - sorted_nums[lo])
         return min_v, mid_v, max_v
 
     # Color scaling for Rural group
@@ -463,37 +537,50 @@ def generate_tehsil_html(excel_path):
         tds = []
         for c_idx, val in enumerate(vals):
             is_pct = (c_idx == 15)
-            is_num = (c_idx in range(5, 15))
+            # Total Plots (6) & Total Beneficiaries (7) have commas; Completed & Progress are plain integers
+            is_num = (c_idx in (6, 7))
             disp = format_number(val, is_pct=is_pct, is_num=is_num)
+            if not is_pct and not is_num and c_idx in range(5, 15) and val is not None and val != '':
+                try:
+                    f = float(str(val).replace(',', '').strip())
+                    disp = f"{int(f)}" if f.is_integer() else f"{f:.2f}"
+                except Exception:
+                    pass
 
             # Multiline text formatting for officer names
             if c_idx in [1, 2, 3, 4] and val is not None:
                 disp = str(val).strip().replace('\n', '<br>')
 
-            # Cell coloring matching the image
-            bg_color = None
-            if c_idx == 12:  # Completed current
+            # Cell coloring & weight matching Image 0
+            cell_styles = []
+            if c_idx == 12:  # Completed current (colored, normal weight)
                 try:
                     v_num = float(str(val).replace(',', '').strip())
-                    if is_urban:
-                        bg_color = get_3color_scale(v_num, urban_comp_min, urban_comp_mid, urban_comp_max)
-                    else:
-                        bg_color = get_3color_scale(v_num, rural_comp_min, rural_comp_mid, rural_comp_max)
+                    bg_color = (
+                        get_3color_scale(v_num, urban_comp_min, urban_comp_mid, urban_comp_max)
+                        if is_urban
+                        else get_3color_scale(v_num, rural_comp_min, rural_comp_mid, rural_comp_max)
+                    )
+                    cell_styles.append(f'background-color: {bg_color};')
                 except Exception:
                     pass
-            elif is_pct:     # Completion %
+            elif c_idx == 14:  # Progress (bold)
+                cell_styles.append('font-weight: bold;')
+            elif is_pct:     # Completion % (colored + bold)
                 try:
                     v_num = float(str(val).replace('%', '').strip())
                     if v_num <= 1.0 and '%' not in str(val):
                         v_num *= 100
-                    if is_urban:
-                        bg_color = get_3color_scale(v_num, urban_pct_min, urban_pct_mid, urban_pct_max)
-                    else:
-                        bg_color = get_3color_scale(v_num, rural_pct_min, rural_pct_mid, rural_pct_max)
+                    bg_color = (
+                        get_3color_scale(v_num, urban_pct_min, urban_pct_mid, urban_pct_max)
+                        if is_urban
+                        else get_3color_scale(v_num, rural_pct_min, rural_pct_mid, rural_pct_max)
+                    )
+                    cell_styles.append(f'background-color: {bg_color}; font-weight: bold;')
                 except Exception:
-                    pass
+                    cell_styles.append('font-weight: bold;')
 
-            style_attr = f' style="background-color: {bg_color}; font-weight: bold;"' if bg_color else ''
+            style_attr = f' style="{" ".join(cell_styles)}"' if cell_styles else ''
             tds.append(f'<td{style_attr}>{disp}</td>')
 
         return f'<tr>{"".join(tds)}</tr>'
@@ -503,14 +590,27 @@ def generate_tehsil_html(excel_path):
         formatted_h = h.replace('\n', '<br>')
         header_ths.append(f'<th>{formatted_h}</th>')
 
-    # Total row
+    # Total row: 5 separate empty cells + numeric totals + Completion % (without %)
     total_html = ''
     if total_row:
-        tds = [f'<td colspan="5" class="total-label">total</td>']
+        tds = ['<td></td>' for _ in range(5)]
         for c_idx in range(5, len(total_row)):
             val = total_row[c_idx]
             is_pct = (c_idx == 15)
-            disp = format_number(val, is_pct=is_pct, is_num=not is_pct)
+            if is_pct:
+                try:
+                    num = float(str(val).replace('%', '').strip())
+                    if num <= 1.0 and '%' not in str(val):
+                        num *= 100
+                    disp = f"{num:.2f}"
+                except Exception:
+                    disp = format_number(val, is_pct=False, is_num=False)
+            else:
+                try:
+                    f = float(str(val).replace(',', '').strip())
+                    disp = f"{int(f)}" if f.is_integer() else f"{f:.2f}"
+                except Exception:
+                    disp = format_number(val, is_pct=False, is_num=False)
             tds.append(f'<td>{disp}</td>')
         total_html = f'<tr class="total-row">{"".join(tds)}</tr>'
 
@@ -524,7 +624,7 @@ def generate_tehsil_html(excel_path):
   <style>
     @page {{
       size: A4 landscape;
-      margin: 6mm 5mm;
+      margin: 5mm 4mm;
     }}
     * {{
       box-sizing: border-box;
@@ -535,23 +635,23 @@ def generate_tehsil_html(excel_path):
       background: #ffffff;
       color: #000000;
       font-family: 'Noto Sans Devanagari', 'Nirmala UI', Arial, sans-serif;
-      font-size: 9.5px;
+      font-size: 9px;
       height: 100%;
     }}
     .container {{
       border: 1.5px solid #000000;
       width: 100%;
-      height: 98.5%;
+      height: 99%;
       display: flex;
       flex-direction: column;
     }}
     .title-banner {{
       text-align: center;
       font-weight: bold;
-      font-size: 16px;
-      padding: 6px;
+      font-size: 15.5px;
+      padding: 5px;
       border-bottom: 1.5px solid #000000;
-      letter-spacing: 0.3px;
+      letter-spacing: 0.2px;
       background: #ffffff;
       flex-shrink: 0;
     }}
@@ -559,37 +659,54 @@ def generate_tehsil_html(excel_path):
       width: 100%;
       height: 100%;
       border-collapse: collapse;
-      table-layout: auto;
+      table-layout: fixed;
     }}
     th, td {{
       border: 1px solid #000000;
       text-align: center;
       vertical-align: middle;
-      padding: 4px 2px;
-      line-height: 1.25;
+      padding: 3px 2px;
+      line-height: 1.2;
+      word-wrap: break-word;
     }}
     th {{
-      background-color: #b8cce4;
+      background-color: #c5d9f1;
       font-weight: bold;
-      font-size: 9px;
-      padding: 6px 2px;
+      font-size: 8.8px;
+      padding: 5px 2px;
     }}
+    /* Column widths (16 columns) */
+    th:nth-child(1), td:nth-child(1) {{ width: 3.0%; }}  /* S.No. */
+    th:nth-child(2), td:nth-child(2) {{ width: 8.2%; }}  /* ADM */
+    th:nth-child(3), td:nth-child(3) {{ width: 10.8%; }} /* Sub division */
+    th:nth-child(4), td:nth-child(4) {{ width: 5.8%; }}  /* Tehsil Name */
+    th:nth-child(5), td:nth-child(5) {{ width: 10.2%; }} /* Tehsildar Name */
+    th:nth-child(6), td:nth-child(6) {{ width: 4.6%; }}  /* Villages */
+    th:nth-child(7), td:nth-child(7) {{ width: 5.6%; }}  /* Total Plots */
+    th:nth-child(8), td:nth-child(8) {{ width: 6.4%; }}  /* Total Beneficiaries */
+    th:nth-child(9), td:nth-child(9) {{ width: 5.2%; }}  /* Registry Initiated */
+    th:nth-child(10), td:nth-child(10) {{ width: 6.2%; }}/* Patwari Verification */
+    th:nth-child(11), td:nth-child(11) {{ width: 5.2%; }}/* Submitted */
+    th:nth-child(12), td:nth-child(12) {{ width: 6.0%; }}/* Registration in Process */
+    th:nth-child(13), td:nth-child(13) {{ width: 6.4%; }}/* Completed current */
+    th:nth-child(14), td:nth-child(14) {{ width: 6.4%; }}/* Completed old */
+    th:nth-child(15), td:nth-child(15) {{ width: 5.0%; }}/* Progress */
+    th:nth-child(16), td:nth-child(16) {{ width: 5.0%; }}/* Completion % */
+
     .section-banner td {{
       background-color: #ffffff !important;
       font-weight: bold;
-      font-size: 14px;
-      padding: 5px;
+      font-size: 13.5px;
+      padding: 4px;
       border-top: 1.5px solid #000000;
       border-bottom: 1.5px solid #000000;
     }}
     .total-row td {{
-      background-color: #b8cce4 !important;
+      background-color: #c5d9f1 !important;
       font-weight: bold;
+      font-size: 9.5px;
       border-top: 1.5px solid #000000;
-    }}
-    .total-label {{
-      font-weight: bold;
-      font-size: 11px;
+      padding: 5px 2px;
     }}
   </style>
 </head>
@@ -659,7 +776,7 @@ def convert_tehsil_report_to_pdf(page, output_filename="svamitva_registry_tehsil
         format='A4',
         landscape=True,
         print_background=True,
-        margin={'top': '6mm', 'bottom': '6mm', 'left': '5mm', 'right': '5mm'}
+        margin={'top': '5mm', 'bottom': '5mm', 'left': '4mm', 'right': '4mm'}
     )
 
     alt_pdf_path = os.path.join(FILE_DIR, 'tehsil_report.pdf')

@@ -75,6 +75,23 @@ def format_number(val, is_pct=False, is_num=False):
     return str(val).strip()
 
 
+def _is_beneficiaries_completed_col(header_text):
+    """Returns True for the extra 'Beneficiaries · Registry Completed' column."""
+    h = str(header_text or '').lower()
+    return 'beneficiaries' in h and 'completed' in h
+
+
+def _strip_extra_district_columns(headers, rows_iter):
+    """Keeps the 14 standard District Report columns, dropping 'Beneficiaries · Registry Completed'."""
+    drop_indices = {i for i, h in enumerate(headers) if _is_beneficiaries_completed_col(h)}
+    clean_headers = [h for i, h in enumerate(headers) if i not in drop_indices][:14]
+    clean_rows = []
+    for row in rows_iter:
+        filtered = [v for i, v in enumerate(row) if i not in drop_indices][:14]
+        clean_rows.append(filtered)
+    return clean_headers, clean_rows
+
+
 def generate_district_html(excel_path):
     wb = openpyxl.load_workbook(excel_path, data_only=True)
     has_data_sheet = 'Data' in wb.sheetnames
@@ -86,31 +103,46 @@ def generate_district_html(excel_path):
             break
     ws_report = wb[sheet_name] if sheet_name in wb.sheetnames else None
 
-    # Check if ws_report has valid evaluated data (not empty due to uncalculated formulas)
+    # Locate header row (Row 3 or Row 4) and check if ws_report has evaluated data
+    report_header_row = None
     has_valid_report_data = False
-    if ws_report and ws_report.max_row >= 5:
-        val_dname = ws_report.cell(5, 2).value
-        if val_dname is not None and str(val_dname).strip() != '':
-            has_valid_report_data = True
+    if ws_report:
+        for r in range(1, min(6, ws_report.max_row + 1)):
+            row_vals = [str(ws_report.cell(r, c).value or '').strip() for c in range(1, ws_report.max_column + 1)]
+            if any(v.lower() == 'district name' for v in row_vals):
+                report_header_row = r
+                break
+        if report_header_row and ws_report.max_row > report_header_row:
+            val_dname = ws_report.cell(report_header_row + 1, 2).value
+            if val_dname is not None and str(val_dname).strip() != '':
+                has_valid_report_data = True
 
     if not has_valid_report_data and has_data_sheet:
         ws_data = wb['Data']
+        data_headers = [str(ws_data.cell(1, c).value or '').strip() for c in range(1, ws_data.max_column + 1)]
+        raw_rows = [
+            [ws_data.cell(r, c).value for c in range(1, ws_data.max_column + 1)]
+            for r in range(2, ws_data.max_row + 1)
+        ]
+        clean_headers, clean_rows = _strip_extra_district_columns(data_headers, raw_rows)
+
+        report_date = extract_date_str(clean_headers[10] if len(clean_headers) > 10 else '')
         raw_headers = [
             'S.No.', 'District Name', 'Tehsils', 'Villages', 'Total Plots',
             'Total\nBeneficiaries', 'Registry\nInitiated', 'Patwari\nVerification',
             'Submitted', 'Registration\nin Process',
-            str(ws_data.cell(1, 11).value or '').strip(),
-            str(ws_data.cell(1, 12).value or '').strip(),
-            'Progress\n', 'Completion\n%'
+            clean_headers[10] if len(clean_headers) > 10 else '',
+            clean_headers[11] if len(clean_headers) > 11 else '',
+            f'Progress\n{report_date}', 'Completion\n%'
         ]
-        report_date = extract_date_str(raw_headers[10])
         title_text = f"स्वामित्व रजिस्ट्री जिलावार रिपोर्ट दिनांक {report_date}"
 
         rows_data = []
         total_data = None
-        for r in range(2, ws_data.max_row + 1):
-            vals = [ws_data.cell(r, c).value for c in range(1, ws_data.max_column + 1)]
+        for vals in clean_rows:
             district_name = str(vals[1] or '').strip()
+            if not district_name:
+                continue
             if district_name.lower() == 'total':
                 total_data = [None, 'Total'] + vals[2:14]
             else:
@@ -118,25 +150,34 @@ def generate_district_html(excel_path):
                 rows_data.append([rank] + vals[1:14])
     else:
         ws = ws_report
-        # Headers in Row 4
-        raw_headers = [str(ws.cell(4, c).value or '').strip() for c in range(1, ws.max_column + 1)]
-        if has_data_sheet and len(raw_headers) > 11 and (not raw_headers[10] or not raw_headers[11]):
+        hdr_row = report_header_row or 4
+        raw_all_headers = [str(ws.cell(hdr_row, c).value or '').strip() for c in range(1, ws.max_column + 1)]
+        if has_data_sheet:
             ws_data = wb['Data']
-            if not raw_headers[10]:
-                raw_headers[10] = str(ws_data.cell(1, 11).value or '').strip()
-            if not raw_headers[11]:
-                raw_headers[11] = str(ws_data.cell(1, 12).value or '').strip()
+            data_headers = [str(ws_data.cell(1, c).value or '').strip() for c in range(1, ws_data.max_column + 1)]
+            for idx in range(min(len(raw_all_headers), len(data_headers))):
+                if not raw_all_headers[idx] and data_headers[idx]:
+                    raw_all_headers[idx] = data_headers[idx]
 
-        # Extract date for title
+        raw_rows = [
+            [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+            for r in range(hdr_row + 1, ws.max_row + 1)
+        ]
+        raw_headers, clean_rows = _strip_extra_district_columns(raw_all_headers, raw_rows)
+
+        # Extract date for title and Progress column header
         report_date = extract_date_str(raw_headers[10] if len(raw_headers) > 10 else '')
+        if len(raw_headers) > 12:
+            raw_headers[12] = f"Progress\n{report_date}"
         title_text = f"स्वामित्व रजिस्ट्री जिलावार रिपोर्ट दिनांक {report_date}"
 
         # Process data rows
         rows_data = []
         total_data = None
-        for r in range(5, ws.max_row + 1):
-            vals = [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+        for vals in clean_rows:
             district_name = str(vals[1] or '').strip()
+            if not district_name and vals[0] is None:
+                continue
             is_total = district_name.lower() == 'total' or (vals[0] is None and 'total' in district_name.lower())
             if is_total:
                 total_data = vals

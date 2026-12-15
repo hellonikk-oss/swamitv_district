@@ -12,8 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 # Get the base directory (two levels up from the current file)
-BASE_DIR = Path(__file__).resolve().parent.parent
-
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
 # Define the file directory
 FILE_DIR = str(BASE_DIR) / "file"
 

@@ -1,16 +1,13 @@
-import pandas as pd
-import os
-import json
-import re
 from datetime import datetime
+import json
+from pathlib import Path
+import re
+import pandas as pd
 
-# Automatically locate the 'file' folder (targets swamitv/file)
-curr = os.path.dirname(os.path.abspath(__file__))
-while curr and os.path.basename(curr) != 'swamitv' and os.path.dirname(curr) != curr:
-    curr = os.path.dirname(curr)
-BASE_DIR = curr
-FILE_DIR = os.path.join(BASE_DIR, 'file')
-os.makedirs(FILE_DIR, exist_ok=True)
+# Locate project root (<repo>/src/utility/helper_organizing_bock_dis_file.py -> <repo>)
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+FILE_DIR = BASE_DIR / "file"
+FILE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def parse_and_format_timestamp(raw_value):
@@ -68,13 +65,13 @@ def get_column_headers(current_file=None, old_file=None):
     1. refresh_time.json (saved from 1.block_dis_excel_download.py)
     2. File modification timestamps of current_file and old_file.
     """
-    time_file = os.path.join(FILE_DIR, 'refresh_time.json')
+    time_file = FILE_DIR / "refresh_time.json"
     current_time_raw = None
     old_time_raw = None
 
-    if os.path.exists(time_file):
+    if time_file.exists():
         try:
-            with open(time_file, 'r', encoding='utf-8') as f:
+            with time_file.open("r", encoding="utf-8") as f:
                 data = json.load(f)
                 current_time_raw = data.get('current_time')
                 old_time_raw = data.get('old_time')
@@ -82,11 +79,13 @@ def get_column_headers(current_file=None, old_file=None):
             pass
 
     # Fallbacks from file modification times if missing
-    if not current_time_raw and current_file and os.path.exists(current_file):
-        current_time_raw = os.path.getmtime(current_file)
+    current_path = Path(current_file) if current_file else None
+    if not current_time_raw and current_path and current_path.exists():
+        current_time_raw = current_path.stat().st_mtime
 
-    if not old_time_raw and old_file and os.path.exists(old_file):
-        old_time_raw = os.path.getmtime(old_file)
+    old_path = Path(old_file) if old_file else None
+    if not old_time_raw and old_path and old_path.exists():
+        old_time_raw = old_path.stat().st_mtime
 
     current_header = parse_and_format_timestamp(current_time_raw) 
     old_header = parse_and_format_timestamp(old_time_raw) 
@@ -96,12 +95,13 @@ def get_column_headers(current_file=None, old_file=None):
 
 def check_files_exist(file_paths):
     """Verify all required input files exist before processing."""
-    missing = [p for p in file_paths if not os.path.exists(p)]
+    missing = [p for p in file_paths if not Path(p).exists()]
     if missing:
         print("Skipping step — missing required file(s):")
         for m in missing:
             print(f"  - {m}")
-        print(f"Files currently inside '{FILE_DIR}': {os.listdir(FILE_DIR)}")
+        current_files = [entry.name for entry in FILE_DIR.iterdir()]
+        print(f"Files currently inside '{FILE_DIR}': {current_files}")
         return False
     return True
 def sort_with_total_at_bottom(df, name_col, sort_cols=None, ascending=True):
